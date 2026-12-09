@@ -1,0 +1,6 @@
+{
+  "name": "TahtaDefteri",
+  "description": "Akıllı tahta üzerinde günlük yoklama alma, yoklamaları tarih ve sınıfa göre dosyalama, ders özeti sunma ve ön değerlendirme soruları çözme uygulaması.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

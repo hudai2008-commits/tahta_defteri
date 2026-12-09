@@ -1,0 +1,399 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default-Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Global Helpers
+    // -------------------------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isDateStr(s) {
+      return s is string && s.size() == 10 && s.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isBoundedStringList(arr, maxLen, itemMax) {
+      return arr is list
+        && arr.size() <= maxLen
+        && (arr.size() == 0 || (arr[0] is string && arr[0].size() <= itemMax));
+    }
+
+    // -------------------------------------------------------------------------
+    // Validation Blueprints
+    // -------------------------------------------------------------------------
+    function isValidTeacherProfile(data, teacherId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'schoolName', 'defaultSubject', 'seededSample', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'schoolName', 'defaultSubject', 'seededSample', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128
+        && data.uid == request.auth.uid
+        && data.uid == teacherId
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.email is string && data.email.size() <= 200
+        && data.schoolName is string && data.schoolName.size() <= 150
+        && data.defaultSubject is string && data.defaultSubject.size() <= 100
+        && data.seededSample is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClassroom(data) {
+      return data.keys().hasAll(['ownerId', 'name', 'subject', 'academicYear', 'studentCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'subject', 'academicYear', 'studentCount', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 100
+        && data.academicYear is string && data.academicYear.size() >= 1 && data.academicYear.size() <= 30
+        && data.studentCount is number && data.studentCount >= 0 && data.studentCount <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudent(data, classId) {
+      return data.keys().hasAll(['ownerId', 'classId', 'studentNumber', 'fullName', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'classId', 'studentNumber', 'fullName', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.ownerId == request.auth.uid
+        && data.classId is string && data.classId == classId
+        && data.studentNumber is string && data.studentNumber.size() >= 1 && data.studentNumber.size() <= 20
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAttendanceFile(data) {
+      return data.keys().hasAll([
+          'ownerId', 'classId', 'className', 'subject', 'dateStr', 'lessonPeriod',
+          'lessonTopic', 'generalNote', 'totalCount', 'presentCount', 'absentCount',
+          'lateCount', 'excusedCount', 'absentSummary', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'classId', 'className', 'subject', 'dateStr', 'lessonPeriod',
+          'lessonTopic', 'generalNote', 'totalCount', 'presentCount', 'absentCount',
+          'lateCount', 'excusedCount', 'absentSummary', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.ownerId == request.auth.uid
+        && isValidId(data.classId)
+        && data.className is string && data.className.size() >= 1 && data.className.size() <= 80
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 100
+        && isDateStr(data.dateStr)
+        && data.lessonPeriod is number && data.lessonPeriod >= 1 && data.lessonPeriod <= 12
+        && data.lessonTopic is string && data.lessonTopic.size() <= 200
+        && data.generalNote is string && data.generalNote.size() <= 500
+        && data.totalCount is number && data.totalCount >= 0 && data.totalCount <= 100
+        && data.presentCount is number && data.presentCount >= 0 && data.presentCount <= 100
+        && data.absentCount is number && data.absentCount >= 0 && data.absentCount <= 100
+        && data.lateCount is number && data.lateCount >= 0 && data.lateCount <= 100
+        && data.excusedCount is number && data.excusedCount >= 0 && data.excusedCount <= 100
+        && isBoundedStringList(data.absentSummary, 60, 100)
+        && data.status in ['archived', 'draft']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAttendanceEntry(data, fileId) {
+      return data.keys().hasAll(['ownerId', 'fileId', 'studentId', 'studentNumber', 'fullName', 'status', 'note', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'fileId', 'studentId', 'studentNumber', 'fullName', 'status', 'note', 'updatedAt'])
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.ownerId == request.auth.uid
+        && data.fileId is string && data.fileId == fileId
+        && isValidId(data.studentId)
+        && data.studentNumber is string && data.studentNumber.size() >= 1 && data.studentNumber.size() <= 20
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100
+        && data.status in ['present', 'absent', 'late', 'excused']
+        && data.note is string && data.note.size() <= 200
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLessonModule(data) {
+      return data.keys().hasAll([
+          'ownerId', 'classId', 'className', 'subject', 'dateStr', 'title',
+          'objective', 'keyFormula', 'homeworkNote', 'summaryPoints', 'keyTerms',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'classId', 'className', 'subject', 'dateStr', 'title',
+          'objective', 'keyFormula', 'homeworkNote', 'summaryPoints', 'keyTerms',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.ownerId == request.auth.uid
+        && isValidId(data.classId)
+        && data.className is string && data.className.size() >= 1 && data.className.size() <= 80
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 100
+        && isDateStr(data.dateStr)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.objective is string && data.objective.size() <= 400
+        && data.keyFormula is string && data.keyFormula.size() <= 400
+        && data.homeworkNote is string && data.homeworkNote.size() <= 300
+        && isBoundedStringList(data.summaryPoints, 12, 300)
+        && isBoundedStringList(data.keyTerms, 12, 300)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAssessmentQuestion(data, moduleId) {
+      return data.keys().hasAll([
+          'ownerId', 'moduleId', 'order', 'questionType', 'prompt',
+          'options', 'correctIndex', 'explanation', 'classOutcome',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'moduleId', 'order', 'questionType', 'prompt',
+          'options', 'correctIndex', 'explanation', 'classOutcome',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId.size() > 0 && data.ownerId.size() <= 128
+        && data.ownerId == request.auth.uid
+        && data.moduleId is string && data.moduleId == moduleId
+        && data.order is number && data.order >= 0 && data.order <= 100
+        && data.questionType in ['mcq', 'tf', 'open']
+        && data.prompt is string && data.prompt.size() >= 1 && data.prompt.size() <= 500
+        && isBoundedStringList(data.options, 5, 200)
+        && data.correctIndex is number && data.correctIndex >= -1 && data.correctIndex <= 4
+        && data.explanation is string && data.explanation.size() <= 500
+        && data.classOutcome in ['unanswered', 'mastered', 'review_needed']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Rules
+    // -------------------------------------------------------------------------
+
+    // 1. Teachers (PII isolated strictly to profile owner)
+    match /teachers/{teacherId} {
+      allow get: if isVerifiedUser() && isValidId(teacherId) && request.auth.uid == teacherId;
+      allow list: if isVerifiedUser() && resource.data.uid == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(teacherId)
+        && request.auth.uid == teacherId
+        && isValidTeacherProfile(incoming(), teacherId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(teacherId)
+        && request.auth.uid == teacherId
+        && isValidTeacherProfile(incoming(), teacherId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'schoolName', 'defaultSubject', 'seededSample', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // 2. Classrooms
+    match /classes/{classId} {
+      allow get: if isVerifiedUser() && isValidId(classId) && existing().ownerId == request.auth.uid;
+      allow list: if isVerifiedUser() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(classId)
+        && isValidClassroom(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser()
+        && isValidId(classId)
+        && existing().ownerId == request.auth.uid
+        && isValidClassroom(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'subject', 'academicYear', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['studentCount', 'updatedAt'])
+        );
+      allow delete: if isVerifiedUser() && isValidId(classId) && existing().ownerId == request.auth.uid;
+
+      // 3. Students Subcollection (Master Gate via parent Classroom)
+      match /students/{studentId} {
+        allow get: if isVerifiedUser()
+          && isValidId(classId)
+          && isValidId(studentId)
+          && existing().ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/classes/$(classId)).data.ownerId == request.auth.uid;
+        allow list: if isVerifiedUser()
+          && resource.data.ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/classes/$(classId)).data.ownerId == request.auth.uid;
+        allow create: if isVerifiedUser()
+          && isValidId(classId)
+          && isValidId(studentId)
+          && isValidStudent(incoming(), classId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/classes/$(classId))
+          && getAfter(/databases/$(database)/documents/classes/$(classId)).data.ownerId == request.auth.uid;
+        allow update: if isVerifiedUser()
+          && isValidId(classId)
+          && isValidId(studentId)
+          && existing().ownerId == request.auth.uid
+          && isValidStudent(incoming(), classId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().classId == existing().classId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['studentNumber', 'fullName', 'updatedAt'])
+          && get(/databases/$(database)/documents/classes/$(classId)).data.ownerId == request.auth.uid;
+        allow delete: if isVerifiedUser()
+          && isValidId(classId)
+          && isValidId(studentId)
+          && existing().ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/classes/$(classId)).data.ownerId == request.auth.uid;
+      }
+    }
+
+    // 4. Attendance Files (Dosyalanmış Yoklamalar)
+    match /attendanceFiles/{fileId} {
+      allow get: if isVerifiedUser() && isValidId(fileId) && existing().ownerId == request.auth.uid;
+      allow list: if isVerifiedUser() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(fileId)
+        && isValidAttendanceFile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/classes/$(incoming().classId))
+        && getAfter(/databases/$(database)/documents/classes/$(incoming().classId)).data.ownerId == request.auth.uid;
+      allow update: if isVerifiedUser()
+        && isValidId(fileId)
+        && existing().ownerId == request.auth.uid
+        && isValidAttendanceFile(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().classId == existing().classId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'lessonTopic', 'generalNote', 'totalCount', 'presentCount', 'absentCount',
+            'lateCount', 'excusedCount', 'absentSummary', 'status', 'lessonPeriod', 'dateStr', 'updatedAt'
+          ]) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        );
+      allow delete: if isVerifiedUser() && isValidId(fileId) && existing().ownerId == request.auth.uid;
+
+      // 5. Attendance Entries Subcollection (Master Gate via parent AttendanceFile)
+      match /entries/{entryId} {
+        allow get: if isVerifiedUser()
+          && isValidId(fileId)
+          && isValidId(entryId)
+          && existing().ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/attendanceFiles/$(fileId)).data.ownerId == request.auth.uid;
+        allow list: if isVerifiedUser()
+          && resource.data.ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/attendanceFiles/$(fileId)).data.ownerId == request.auth.uid;
+        allow create: if isVerifiedUser()
+          && isValidId(fileId)
+          && isValidId(entryId)
+          && isValidAttendanceEntry(incoming(), fileId)
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/attendanceFiles/$(fileId))
+          && getAfter(/databases/$(database)/documents/attendanceFiles/$(fileId)).data.ownerId == request.auth.uid;
+        allow update: if isVerifiedUser()
+          && isValidId(fileId)
+          && isValidId(entryId)
+          && existing().ownerId == request.auth.uid
+          && isValidAttendanceEntry(incoming(), fileId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().fileId == existing().fileId
+          && incoming().studentId == existing().studentId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'note', 'studentNumber', 'fullName', 'updatedAt'])
+          && get(/databases/$(database)/documents/attendanceFiles/$(fileId)).data.ownerId == request.auth.uid;
+        allow delete: if isVerifiedUser()
+          && isValidId(fileId)
+          && isValidId(entryId)
+          && existing().ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/attendanceFiles/$(fileId)).data.ownerId == request.auth.uid;
+      }
+    }
+
+    // 6. Lesson Modules (Ders Özeti)
+    match /lessonModules/{moduleId} {
+      allow get: if isVerifiedUser() && isValidId(moduleId) && existing().ownerId == request.auth.uid;
+      allow list: if isVerifiedUser() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedUser()
+        && isValidId(moduleId)
+        && isValidLessonModule(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/classes/$(incoming().classId))
+        && getAfter(/databases/$(database)/documents/classes/$(incoming().classId)).data.ownerId == request.auth.uid;
+      allow update: if isVerifiedUser()
+        && isValidId(moduleId)
+        && existing().ownerId == request.auth.uid
+        && isValidLessonModule(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().classId == existing().classId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'className', 'subject', 'dateStr', 'title', 'objective',
+          'keyFormula', 'homeworkNote', 'summaryPoints', 'keyTerms', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedUser() && isValidId(moduleId) && existing().ownerId == request.auth.uid;
+
+      // 7. Assessment Questions Subcollection (Master Gate via parent LessonModule)
+      match /questions/{questionId} {
+        allow get: if isVerifiedUser()
+          && isValidId(moduleId)
+          && isValidId(questionId)
+          && existing().ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/lessonModules/$(moduleId)).data.ownerId == request.auth.uid;
+        allow list: if isVerifiedUser()
+          && resource.data.ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/lessonModules/$(moduleId)).data.ownerId == request.auth.uid;
+        allow create: if isVerifiedUser()
+          && isValidId(moduleId)
+          && isValidId(questionId)
+          && isValidAssessmentQuestion(incoming(), moduleId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/lessonModules/$(moduleId))
+          && getAfter(/databases/$(database)/documents/lessonModules/$(moduleId)).data.ownerId == request.auth.uid;
+        allow update: if isVerifiedUser()
+          && isValidId(moduleId)
+          && isValidId(questionId)
+          && existing().ownerId == request.auth.uid
+          && isValidAssessmentQuestion(incoming(), moduleId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().moduleId == existing().moduleId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'order', 'questionType', 'prompt', 'options', 'correctIndex', 'explanation', 'classOutcome', 'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['classOutcome', 'updatedAt'])
+          )
+          && get(/databases/$(database)/documents/lessonModules/$(moduleId)).data.ownerId == request.auth.uid;
+        allow delete: if isVerifiedUser()
+          && isValidId(moduleId)
+          && isValidId(questionId)
+          && existing().ownerId == request.auth.uid
+          && get(/databases/$(database)/documents/lessonModules/$(moduleId)).data.ownerId == request.auth.uid;
+      }
+    }
+  }
+}
