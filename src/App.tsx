@@ -135,11 +135,29 @@ function WorkspaceApp() {
   }, []);
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
-      setUser(nextUser);
+    if (!auth) {
       setAuthReady(true);
-    });
-    return unsubscribe;
+      return;
+    }
+    const timeoutId = window.setTimeout(() => {
+      setAuthReady(true);
+    }, 2000);
+    const unsubscribe = onAuthStateChanged(
+      auth,
+      (nextUser) => {
+        window.clearTimeout(timeoutId);
+        setUser(nextUser);
+        setAuthReady(true);
+      },
+      () => {
+        window.clearTimeout(timeoutId);
+        setAuthReady(true);
+      },
+    );
+    return () => {
+      window.clearTimeout(timeoutId);
+      unsubscribe();
+    };
   }, []);
 
   const loadLocalWorkspace = useCallback(() => {
@@ -286,6 +304,12 @@ function WorkspaceApp() {
   }, [isWorkspaceActive, storageMode, user, activeModuleId]);
 
   const handleSignIn = async () => {
+    if (!auth || !googleProvider) {
+      setAuthError(
+        'Bulut oturumu bu ortamda başlatılamadı. "Giriş Yapmadan Yerel Modda Başlat" butonunu kullanabilirsiniz.',
+      );
+      return;
+    }
     setIsSigningIn(true);
     setAuthError(null);
     try {
@@ -323,7 +347,7 @@ function WorkspaceApp() {
   };
 
   const handleExitWorkspace = async () => {
-    if (user) {
+    if (user && auth) {
       await signOut(auth);
     }
     try {

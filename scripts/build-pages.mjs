@@ -10,34 +10,39 @@ if (!fs.existsSync(distHtmlPath)) {
   throw new Error('dist/index.html not found. Run vite build first.');
 }
 
-let html = fs.readFileSync(distHtmlPath, 'utf8');
+const rawHtml = fs.readFileSync(distHtmlPath, 'utf8');
 
-// Inline stylesheets
-html = html.replace(
+let cssContent = '';
+let jsContent = '';
+
+let inlineHtml = rawHtml.replace(
   /<link\s+rel="stylesheet"[^>]*href="([^"]+)"[^>]*>/g,
   (match, href) => {
     const relPath = href.replace(/^\.\//, '').replace(/^\//, '');
     const cssPath = path.join(distDir, relPath);
     if (!fs.existsSync(cssPath)) return match;
-    const css = fs.readFileSync(cssPath, 'utf8');
-    return `<style>\n${css}\n</style>`;
+    cssContent = fs.readFileSync(cssPath, 'utf8');
+    return `<style>\n${cssContent}\n</style>`;
   },
 );
 
-// Inline module scripts
-html = html.replace(
+inlineHtml = inlineHtml.replace(
   /<script\s+type="module"[^>]*src="([^"]+)"[^>]*><\/script>/g,
   (match, src) => {
     const relPath = src.replace(/^\.\//, '').replace(/^\//, '');
     const jsPath = path.join(distDir, relPath);
     if (!fs.existsSync(jsPath)) return match;
-    const js = fs.readFileSync(jsPath, 'utf8').replace(/<\/script>/gi, '<\\/script>');
-    return `<script type="module">\n${js}\n</script>`;
+    jsContent = fs.readFileSync(jsPath, 'utf8');
+    const safeJs = jsContent.replace(/<\/script>/gi, '<\\/script>');
+    return `<script type="module">\n${safeJs}\n</script>`;
   },
 );
 
 fs.mkdirSync(docsDir, { recursive: true });
-fs.writeFileSync(path.join(docsDir, 'index.html'), html, 'utf8');
+fs.writeFileSync(path.join(docsDir, 'app.css'), cssContent, 'utf8');
+fs.writeFileSync(path.join(docsDir, 'app.js'), jsContent, 'utf8');
+fs.writeFileSync(path.join(docsDir, 'index.html'), inlineHtml, 'utf8');
 fs.writeFileSync(path.join(docsDir, '.nojekyll'), '', 'utf8');
+fs.writeFileSync(path.join(rootDir, '.nojekyll'), '', 'utf8');
 
-console.log('Standalone GitHub Pages bundle written to docs/index.html');
+console.log('Generated docs/app.css, docs/app.js, docs/index.html, and .nojekyll');

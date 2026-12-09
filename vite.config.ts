@@ -10,6 +10,33 @@ export default defineConfig(() => {
     plugins: [
       react(),
       tailwindcss(),
+      {
+        name: 'serve-dev-entry-html',
+        apply: 'serve',
+        transformIndexHtml(html: string): string {
+          return html
+            .replace(/<link\s+rel="stylesheet"\s+href="\.\/docs\/app\.css"\s*\/?>/i, '')
+            .replace(
+              /<script\s+type="module"\s+src="\.\/docs\/app\.js"><\/script>/i,
+              '<script type="module" src="/src/main.tsx"></script>',
+            );
+        },
+      },
+      {
+        name: 'finalize-dist-index-html',
+        apply: 'build',
+        closeBundle(error?: Error): void {
+          if (error) {
+            return;
+          }
+          const distDir = path.resolve(__dirname, 'dist');
+          const appHtml = path.join(distDir, 'app.html');
+          const indexHtml = path.join(distDir, 'index.html');
+          if (fs.existsSync(appHtml)) {
+            fs.renameSync(appHtml, indexHtml);
+          }
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.
@@ -29,6 +56,11 @@ export default defineConfig(() => {
         },
       },
     ],
+    build: {
+      rollupOptions: {
+        input: path.resolve(__dirname, 'app.html'),
+      },
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
