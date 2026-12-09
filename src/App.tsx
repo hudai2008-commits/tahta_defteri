@@ -40,6 +40,29 @@ import {
   updateQuestionOutcome,
 } from './services/firestoreService';
 import {
+  exportLocalBackupJson,
+  getLocalProfile,
+  importLocalBackupJson,
+  localAddStudentsBulk,
+  localCreateClassroom,
+  localDeleteAssessmentQuestion,
+  localDeleteAttendanceFile,
+  localDeleteClassroom,
+  localDeleteLessonModule,
+  localDeleteStudent,
+  localFetchAttendanceEntries,
+  localFetchAttendanceFiles,
+  localFetchClassrooms,
+  localFetchLessonModules,
+  localFetchModuleQuestions,
+  localFetchStudents,
+  localSaveAssessmentQuestion,
+  localSaveAttendanceFileWithEntries,
+  localSaveLessonModule,
+  localSeedSampleData,
+  localUpdateQuestionOutcome,
+} from './services/localService';
+import {
   type AssessmentQuestion,
   type AttendanceEntry,
   type AttendanceFile,
@@ -53,9 +76,18 @@ import {
   getTodayDateStr,
 } from './types';
 
+const MODE_STORAGE_KEY = 'tahtadefteri_mode_v1';
+
 function WorkspaceApp() {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
+  const [localModeActive, setLocalModeActive] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(MODE_STORAGE_KEY) === 'local';
+    } catch {
+      return false;
+    }
+  });
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
@@ -85,6 +117,9 @@ function WorkspaceApp() {
   const [largeBoardText, setLargeBoardText] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
+  const storageMode: 'cloud' | 'local' = user ? 'cloud' : 'local';
+  const isWorkspaceActive = Boolean(user) || localModeActive;
+
   useEffect(() => {
     const root = document.documentElement;
     if (darkBoard) root.classList.add('dark');
@@ -107,7 +142,26 @@ function WorkspaceApp() {
     return unsubscribe;
   }, []);
 
-  const loadWorkspaceData = useCallback(async (uid: string, currentUser: User) => {
+  const loadLocalWorkspace = useCallback(() => {
+    const prof = getLocalProfile();
+    const clsList = localFetchClassrooms();
+    const files = localFetchAttendanceFiles();
+    const mods = localFetchLessonModules();
+    setProfile(prof);
+    setClassrooms(clsList);
+    setAttendanceFiles(files);
+    setLessonModules(mods);
+    setActiveClassId((prev) => {
+      if (prev && clsList.some((c) => c.id === prev)) return prev;
+      return clsList[0]?.id ?? '';
+    });
+    setActiveModuleId((prev) => {
+      if (prev && mods.some((m) => m.id === prev)) return prev;
+      return mods[0]?.id ?? null;
+    });
+  }, []);
+
+  const loadCloudWorkspace = useCallback(async (uid: string, currentUser: User) => {
     setIsInitialLoading(true);
     try {
       const [prof, clsList, files, mods] = await Promise.all([
@@ -135,23 +189,31 @@ function WorkspaceApp() {
   }, []);
 
   useEffect(() => {
-    if (!authReady || !user) {
+    if (!authReady) return;
+    if (user) {
+      void loadCloudWorkspace(user.uid, user);
+    } else if (localModeActive) {
+      loadLocalWorkspace();
+    } else {
       setProfile(null);
       setClassrooms([]);
       setStudents([]);
       setAttendanceFiles([]);
       setLessonModules([]);
-      return;
     }
-    void loadWorkspaceData(user.uid, user);
-  }, [authReady, user, loadWorkspaceData]);
+  }, [authReady, user, localModeActive, loadCloudWorkspace, loadLocalWorkspace]);
 
   // Load students when activeClassId changes
   useEffect(() => {
-    if (!user || !activeClassId) {
+    if (!isWorkspaceActive || !activeClassId) {
       setStudents([]);
       return;
     }
+    if (storageMode === 'local') {
+      setStudents(localFetchStudents(activeClassId));
+      return;
+    }
+    if (!user) return;
     let cancelled = false;
     void fetchStudents(user.uid, activeClassId).then((list) => {
       if (!cancelled) setStudents(list);
@@ -159,7 +221,7 @@ function WorkspaceApp() {
     return () => {
       cancelled = true;
     };
-  }, [user, activeClassId]);
+  }, [isWorkspaceActive, storageMode, user, activeClassId]);
 
   const activeClass = useMemo(
     () => classrooms.find((c) => c.id === activeClassId) || null,
@@ -180,10 +242,15 @@ function WorkspaceApp() {
   }, [attendanceFiles, activeClassId, dateStr, lessonPeriod]);
 
   useEffect(() => {
-    if (!user || !existingFileForSlot) {
+    if (!isWorkspaceActive || !existingFileForSlot) {
       setExistingEntriesForSlot([]);
       return;
     }
+    if (storageMode === 'local') {
+      setExistingEntriesForSlot(localFetchAttendanceEntries(existingFileForSlot.id));
+      return;
+    }
+    if (!user) return;
     let cancelled = false;
     void fetchAttendanceEntries(user.uid, existingFileForSlot.id).then((list) => {
       if (!cancelled) setExistingEntriesForSlot(list);
@@ -191,14 +258,19 @@ function WorkspaceApp() {
     return () => {
       cancelled = true;
     };
-  }, [user, existingFileForSlot?.id]);
+  }, [isWorkspaceActive, storageMode, user, existingFileForSlot?.id]);
 
   // Load questions for activeModuleId
   useEffect(() => {
-    if (!user || !activeModuleId) {
+    if (!isWorkspaceActive || !activeModuleId) {
       setModuleQuestions([]);
       return;
     }
+    if (storageMode === 'local') {
+      setModuleQuestions(localFetchModuleQuestions(activeModuleId));
+      return;
+    }
+    if (!user) return;
     let cancelled = false;
     setIsLoadingQuestions(true);
     void fetchModuleQuestions(user.uid, activeModuleId)
@@ -211,32 +283,70 @@ function WorkspaceApp() {
     return () => {
       cancelled = true;
     };
-  }, [user, activeModuleId]);
+  }, [isWorkspaceActive, storageMode, user, activeModuleId]);
 
   const handleSignIn = async () => {
     setIsSigningIn(true);
     setAuthError(null);
     try {
       await signInWithPopup(auth, googleProvider);
+      try {
+        window.localStorage.setItem(MODE_STORAGE_KEY, 'cloud');
+      } catch {
+        // Ignore storage error
+      }
+      setLocalModeActive(false);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Giriş yapılamadı.';
-      setAuthError(
-        msg.includes('popup-closed')
-          ? 'Giriş penceresi kapatıldı. Devam etmek için tekrar deneyin.'
-          : msg,
-      );
+      if (msg.includes('unauthorized-domain')) {
+        setAuthError(
+          'Bu alan adı Firebase Yetkili Alan Adları listesinde değil. GitHub Pages üzerinde hemen kullanmak için aşağıdaki "Giriş Yapmadan Yerel Modda Başlat" butonunu seçebilirsiniz.',
+        );
+      } else if (msg.includes('popup-closed')) {
+        setAuthError('Giriş penceresi kapatıldı. Tekrar deneyebilir veya Yerel Modu seçebilirsiniz.');
+      } else {
+        setAuthError(msg);
+      }
     } finally {
       setIsSigningIn(false);
     }
   };
 
+  const handleStartLocalMode = () => {
+    try {
+      window.localStorage.setItem(MODE_STORAGE_KEY, 'local');
+    } catch {
+      // Ignore storage error
+    }
+    setAuthError(null);
+    setLocalModeActive(true);
+  };
+
+  const handleExitWorkspace = async () => {
+    if (user) {
+      await signOut(auth);
+    }
+    try {
+      window.localStorage.removeItem(MODE_STORAGE_KEY);
+    } catch {
+      // Ignore storage error
+    }
+    setLocalModeActive(false);
+  };
+
   const handleSeedSample = async () => {
-    if (!user || isSeeding) return;
+    if (isSeeding) return;
     setIsSeeding(true);
     try {
-      const newClassId = await seedSampleClassroomData(user.uid);
-      await loadWorkspaceData(user.uid, user);
-      setActiveClassId(newClassId);
+      if (storageMode === 'local') {
+        const newClassId = localSeedSampleData();
+        loadLocalWorkspace();
+        setActiveClassId(newClassId);
+      } else if (user) {
+        const newClassId = await seedSampleClassroomData(user.uid);
+        await loadCloudWorkspace(user.uid, user);
+        setActiveClassId(newClassId);
+      }
     } finally {
       setIsSeeding(false);
     }
@@ -263,7 +373,7 @@ function WorkspaceApp() {
     },
     existingFileId?: string,
   ) => {
-    if (!user || !activeClass) return;
+    if (!activeClass) return;
     setIsSavingAttendance(true);
     try {
       let presentCount = 0;
@@ -290,29 +400,41 @@ function WorkspaceApp() {
         };
       });
 
-      const existingEntryIds = new Set(existingEntriesForSlot.map((e) => e.studentId));
-      const savedFile = await saveAttendanceFileWithEntries(
-        user.uid,
-        {
-          classId: activeClass.id,
-          className: activeClass.name,
-          subject: activeClass.subject,
-          dateStr,
-          lessonPeriod,
-          lessonTopic: payload.lessonTopic,
-          generalNote: payload.generalNote,
-          totalCount: students.length,
-          presentCount,
-          absentCount,
-          lateCount,
-          excusedCount,
-          absentSummary,
-          status: 'archived',
-        },
-        entriesInput,
-        existingFileId,
-        existingEntryIds,
-      );
+      const fileData = {
+        classId: activeClass.id,
+        className: activeClass.name,
+        subject: activeClass.subject,
+        dateStr,
+        lessonPeriod,
+        lessonTopic: payload.lessonTopic,
+        generalNote: payload.generalNote,
+        totalCount: students.length,
+        presentCount,
+        absentCount,
+        lateCount,
+        excusedCount,
+        absentSummary,
+        status: 'archived' as const,
+      };
+
+      let savedFile: AttendanceFile;
+      if (storageMode === 'local') {
+        savedFile = localSaveAttendanceFileWithEntries(fileData, entriesInput, existingFileId);
+        setExistingEntriesForSlot(localFetchAttendanceEntries(savedFile.id));
+      } else if (user) {
+        const existingEntryIds = new Set(existingEntriesForSlot.map((e) => e.studentId));
+        savedFile = await saveAttendanceFileWithEntries(
+          user.uid,
+          fileData,
+          entriesInput,
+          existingFileId,
+          existingEntryIds,
+        );
+        const refreshedEntries = await fetchAttendanceEntries(user.uid, savedFile.id);
+        setExistingEntriesForSlot(refreshedEntries);
+      } else {
+        return;
+      }
 
       setAttendanceFiles((prev) => {
         const filtered = prev.filter((f) => f.id !== savedFile.id);
@@ -321,9 +443,6 @@ function WorkspaceApp() {
           return b.lessonPeriod - a.lessonPeriod;
         });
       });
-
-      const refreshedEntries = await fetchAttendanceEntries(user.uid, savedFile.id);
-      setExistingEntriesForSlot(refreshedEntries);
     } finally {
       setIsSavingAttendance(false);
     }
@@ -331,13 +450,38 @@ function WorkspaceApp() {
 
   const handleLoadEntries = useCallback(
     async (fileId: string) => {
+      if (storageMode === 'local') {
+        return localFetchAttendanceEntries(fileId);
+      }
       if (!user) return [];
       return fetchAttendanceEntries(user.uid, fileId);
     },
-    [user],
+    [storageMode, user],
   );
 
-  if (!authReady) {
+  const handleExportBackup = () => {
+    const json = exportLocalBackupJson();
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `tahtadefteri_yedek_${getTodayDateStr()}.json`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportBackup = async (file: File): Promise<boolean> => {
+    const text = await file.text();
+    const ok = importLocalBackupJson(text);
+    if (ok) {
+      loadLocalWorkspace();
+    }
+    return ok;
+  };
+
+  if (!authReady && !localModeActive) {
     return (
       <div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center">
         <div className="text-sm font-medium text-slate-600 dark:text-slate-300">
@@ -347,10 +491,11 @@ function WorkspaceApp() {
     );
   }
 
-  if (!user) {
+  if (!isWorkspaceActive) {
     return (
       <SignInScreen
         onSignIn={handleSignIn}
+        onStartLocalMode={handleStartLocalMode}
         isSigningIn={isSigningIn}
         errorMessage={authError}
       />
@@ -498,13 +643,15 @@ function WorkspaceApp() {
 
             <span className="hidden md:inline text-xs text-slate-400 px-1">|</span>
             <span className="hidden md:inline text-xs text-slate-500 dark:text-slate-400 truncate max-w-36">
-              {profile?.displayName || user.displayName}
+              {storageMode === 'local'
+                ? 'Yerel Mod'
+                : profile?.displayName || user?.displayName}
             </span>
             <button
               type="button"
-              onClick={() => void signOut(auth)}
+              onClick={() => void handleExitWorkspace()}
               className="min-h-10 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-500 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400 inline-flex items-center gap-1 transition-colors cursor-pointer"
-              title="Oturumu Kapat"
+              title="Mod Değiştir / Çıkış"
             >
               <LogOut className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Çıkış</span>
@@ -581,7 +728,11 @@ function WorkspaceApp() {
                   setActiveTab('yoklama');
                 }}
                 onDeleteFile={async (fileId) => {
-                  await deleteAttendanceFile(user.uid, fileId);
+                  if (storageMode === 'local') {
+                    localDeleteAttendanceFile(fileId);
+                  } else if (user) {
+                    await deleteAttendanceFile(user.uid, fileId);
+                  }
                   setAttendanceFiles((prev) => prev.filter((f) => f.id !== fileId));
                 }}
               />
@@ -596,7 +747,14 @@ function WorkspaceApp() {
                 largeBoardText={largeBoardText}
                 onSelectModule={(id) => setActiveModuleId(id)}
                 onSaveModule={async (payload, existingId) => {
-                  const saved = await saveLessonModule(user.uid, payload, existingId);
+                  const saved =
+                    storageMode === 'local'
+                      ? localSaveLessonModule(payload, existingId)
+                      : user
+                        ? await saveLessonModule(user.uid, payload, existingId)
+                        : (() => {
+                            throw new Error('Oturum bulunamadı.');
+                          })();
                   setLessonModules((prev) => {
                     const filtered = prev.filter((m) => m.id !== saved.id);
                     return [saved, ...filtered].sort((a, b) =>
@@ -606,7 +764,11 @@ function WorkspaceApp() {
                   return saved;
                 }}
                 onDeleteModule={async (moduleId) => {
-                  await deleteLessonModule(user.uid, moduleId);
+                  if (storageMode === 'local') {
+                    localDeleteLessonModule(moduleId);
+                  } else if (user) {
+                    await deleteLessonModule(user.uid, moduleId);
+                  }
                   setLessonModules((prev) => prev.filter((m) => m.id !== moduleId));
                   if (activeModuleId === moduleId) {
                     setActiveModuleId(null);
@@ -629,19 +791,30 @@ function WorkspaceApp() {
                 largeBoardText={largeBoardText}
                 onSelectModule={(id) => setActiveModuleId(id)}
                 onSaveQuestion={async (moduleId, payload, existingQuestionId) => {
-                  const saved = await saveAssessmentQuestion(
-                    user.uid,
-                    moduleId,
-                    payload,
-                    existingQuestionId,
-                  );
+                  const saved =
+                    storageMode === 'local'
+                      ? localSaveAssessmentQuestion(moduleId, payload, existingQuestionId)
+                      : user
+                        ? await saveAssessmentQuestion(
+                            user.uid,
+                            moduleId,
+                            payload,
+                            existingQuestionId,
+                          )
+                        : (() => {
+                            throw new Error('Oturum bulunamadı.');
+                          })();
                   setModuleQuestions((prev) => {
                     const filtered = prev.filter((q) => q.id !== saved.id);
                     return [...filtered, saved].sort((a, b) => a.order - b.order);
                   });
                 }}
                 onUpdateOutcome={async (moduleId, questionId, outcome: ClassOutcome) => {
-                  await updateQuestionOutcome(moduleId, questionId, outcome);
+                  if (storageMode === 'local') {
+                    localUpdateQuestionOutcome(moduleId, questionId, outcome);
+                  } else {
+                    await updateQuestionOutcome(moduleId, questionId, outcome);
+                  }
                   setModuleQuestions((prev) =>
                     prev.map((q) =>
                       q.id === questionId ? { ...q, classOutcome: outcome } : q,
@@ -649,7 +822,11 @@ function WorkspaceApp() {
                   );
                 }}
                 onDeleteQuestion={async (moduleId, questionId) => {
-                  await deleteAssessmentQuestion(moduleId, questionId);
+                  if (storageMode === 'local') {
+                    localDeleteAssessmentQuestion(moduleId, questionId);
+                  } else {
+                    await deleteAssessmentQuestion(moduleId, questionId);
+                  }
                   setModuleQuestions((prev) => prev.filter((q) => q.id !== questionId));
                 }}
               />
@@ -664,16 +841,28 @@ function WorkspaceApp() {
         classrooms={classrooms}
         activeClassId={activeClassId}
         students={students}
+        storageMode={storageMode}
         onSelectClass={(id) => setActiveClassId(id)}
         onCreateClass={async (input) => {
-          const created = await createClassroom(user.uid, input);
+          const created =
+            storageMode === 'local'
+              ? localCreateClassroom(input)
+              : user
+                ? await createClassroom(user.uid, input)
+                : (() => {
+                    throw new Error('Oturum bulunamadı.');
+                  })();
           setClassrooms((prev) =>
             [...prev, created].sort((a, b) => a.name.localeCompare(b.name, 'tr')),
           );
           setActiveClassId(created.id);
         }}
         onDeleteClass={async (classId) => {
-          await deleteClassroom(user.uid, classId);
+          if (storageMode === 'local') {
+            localDeleteClassroom(classId);
+          } else if (user) {
+            await deleteClassroom(user.uid, classId);
+          }
           setClassrooms((prev) => {
             const next = prev.filter((c) => c.id !== classId);
             if (activeClassId === classId) {
@@ -683,25 +872,44 @@ function WorkspaceApp() {
           });
         }}
         onAddStudentsBulk={async (classId, list) => {
-          const added = await addStudentsBulk(user.uid, classId, list, students.length);
-          if (added.length > 0) {
-            const refreshed = await fetchStudents(user.uid, classId);
-            setStudents(refreshed);
-            setClassrooms((prev) =>
-              prev.map((c) =>
-                c.id === classId ? { ...c, studentCount: refreshed.length } : c,
-              ),
-            );
+          if (storageMode === 'local') {
+            const added = localAddStudentsBulk(classId, list);
+            if (added.length > 0) {
+              const refreshed = localFetchStudents(classId);
+              setStudents(refreshed);
+              setClassrooms((prev) =>
+                prev.map((c) =>
+                  c.id === classId ? { ...c, studentCount: refreshed.length } : c,
+                ),
+              );
+            }
+          } else if (user) {
+            const added = await addStudentsBulk(user.uid, classId, list, students.length);
+            if (added.length > 0) {
+              const refreshed = await fetchStudents(user.uid, classId);
+              setStudents(refreshed);
+              setClassrooms((prev) =>
+                prev.map((c) =>
+                  c.id === classId ? { ...c, studentCount: refreshed.length } : c,
+                ),
+              );
+            }
           }
         }}
         onDeleteStudent={async (classId, studentId) => {
           const nextCount = Math.max(0, students.length - 1);
-          await deleteStudent(classId, studentId, nextCount);
+          if (storageMode === 'local') {
+            localDeleteStudent(classId, studentId);
+          } else {
+            await deleteStudent(classId, studentId, nextCount);
+          }
           setStudents((prev) => prev.filter((s) => s.id !== studentId));
           setClassrooms((prev) =>
             prev.map((c) => (c.id === classId ? { ...c, studentCount: nextCount } : c)),
           );
         }}
+        onExportBackup={handleExportBackup}
+        onImportBackup={handleImportBackup}
       />
     </div>
   );

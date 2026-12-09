@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Plus, Trash2, Upload, Users, X } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { Download, FolderUp, Plus, Trash2, Upload, Users, X } from 'lucide-react';
 import { type Classroom, type Student, LIMITS } from '../types';
 
 interface ClassroomManagerModalProps {
@@ -8,6 +8,7 @@ interface ClassroomManagerModalProps {
   classrooms: Classroom[];
   activeClassId: string;
   students: Student[];
+  storageMode: 'cloud' | 'local';
   onSelectClass: (classId: string) => void;
   onCreateClass: (input: { name: string; subject: string; academicYear: string }) => Promise<void>;
   onDeleteClass: (classId: string) => Promise<void>;
@@ -16,6 +17,8 @@ interface ClassroomManagerModalProps {
     list: Array<{ studentNumber: string; fullName: string }>,
   ) => Promise<void>;
   onDeleteStudent: (classId: string, studentId: string) => Promise<void>;
+  onExportBackup?: () => void;
+  onImportBackup?: (file: File) => Promise<boolean>;
 }
 
 export function ClassroomManagerModal({
@@ -24,11 +27,14 @@ export function ClassroomManagerModal({
   classrooms,
   activeClassId,
   students,
+  storageMode,
   onSelectClass,
   onCreateClass,
   onDeleteClass,
   onAddStudentsBulk,
   onDeleteStudent,
+  onExportBackup,
+  onImportBackup,
 }: ClassroomManagerModalProps) {
   const [name, setName] = useState('');
   const [subject, setSubject] = useState('');
@@ -39,6 +45,7 @@ export function ClassroomManagerModal({
   const [isBusy, setIsBusy] = useState(false);
   const [confirmDeleteClassId, setConfirmDeleteClassId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   if (!isOpen) return null;
 
@@ -266,6 +273,58 @@ export function ClassroomManagerModal({
                 <span>Sınıf Oluştur</span>
               </button>
             </form>
+
+            {storageMode === 'local' && (onExportBackup || onImportBackup) && (
+              <div className="pt-5 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Yerel Veri Yedeği (Tahta Transferi)
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  Tüm sınıfları, yoklama arşivini ve ders özetlerini JSON olarak yedekleyip başka bir tahtaya aktarabilirsiniz.
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  {onExportBackup && (
+                    <button
+                      type="button"
+                      onClick={onExportBackup}
+                      className="min-h-10 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Yedek İndir</span>
+                    </button>
+                  )}
+                  {onImportBackup && (
+                    <>
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept=".json,application/json"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          const ok = await onImportBackup(file);
+                          setFeedback(
+                            ok
+                              ? 'Yedek dosyası başarıyla yüklendi.'
+                              : 'Geçersiz yedek dosyası.',
+                          );
+                          e.target.value = '';
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="min-h-10 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <FolderUp className="w-3.5 h-3.5" />
+                        <span>Yedek Yükle</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Right Column: Student Roster & Bulk Import */}
